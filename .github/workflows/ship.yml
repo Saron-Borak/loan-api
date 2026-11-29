@@ -1,0 +1,103 @@
+# Task 4.7: prove every requirement, publish to Docker Hub, then pull and run the published image.
+# Runs the same commands as Lessons 4.4-4.7 on a GitHub-hosted runner (Docker + Compose preinstalled).
+# Needs one repository secret: DOCKERHUB_TOKEN (a Docker Hub access token with Read & Write).
+name: Ship the Loan API image
+
+on:
+  workflow_dispatch:
+    inputs:
+      docker_user:
+        description: Docker Hub username
+        required: true
+
+permissions:
+  contents: write   # commit CHECKLIST.md and the screenshot back to the repository
+
+jobs:
+  ship:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DOCKER_USER: ${{ inputs.docker_user }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Docker and Compose versions
+        run: |
+          docker version --format 'Docker Engine {{.Server.Version}}'
+          docker compose version
+
+      - name: Build the dev and prod images
+        run: |
+          docker build -t loan-api:dev -f Dockerfile .
+          docker build -t loan-api:prod -f Dockerfile.prod .
+
+      - name: "Step 2: prove each requirement (writes CHECKLIST.md)"
+        run: bash scripts/prove.sh
+
+      - name: "Step 3: docker login with the access token"
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKER_USER" --password-stdin
+
+      - name: "Step 3: tag and push 1.0.0 and latest"
+        run: |
+          set -eo pipefail
+          step() { echo "\$ $*"; "$@"; }
+          {
+            step docker tag loan-api:prod "$DOCKER_USER/loan-api:1.0.0"
+            step docker tag loan-api:prod "$DOCKER_USER/loan-api:latest"
+            step docker push "$DOCKER_USER/loan-api:1.0.0"
+            step docker push "$DOCKER_USER/loan-api:latest"
+          } 2>&1 | tee publish.log
+
+      - name: "Step 4: delete local copies, pull and run from Docker Hub"
+        run: |
+          set -eo pipefail
+          step() { echo "\$ $*"; "$@"; }
+          {
+            step docker compose down
+            step docker rmi "$DOCKER_USER/loan-api:1.0.0" "$DOCKER_USER/loan-api:latest" loan-api:prod
+            cd /tmp   # no repository files here: the image must bring everything it needs
+            step docker run -d --name from-hub -p 8000:8000 "$DOCKER_USER/loan-api:1.0.0"
+            sleep 25
+            step docker ps --filter name=from-hub --format '{{.Image}}  {{.Status}}'
+            echo '$ curl -s http://localhost:8000/health'
+            curl -s http://localhost:8000/health; echo
+            echo '$ curl -s -w "\nHTTP %{http_code}\n" -X POST http://localhost:8000/api/v1/predictions ...'
+            curl -s -w "\nHTTP %{http_code}\n" -X POST http://localhost:8000/api/v1/predictions \
+              -H 'Content-Type: application/json' \
+              -d '{"amount_usd": 1500, "term_months": 12, "monthly_income_usd": 350, "previous_loans": 1, "late_payments": 0}'
+          } 2>&1 | tee from-hub.log
+
+      - name: "Step 4: screenshot /docs with a 200 prediction"
+        run: |
+          python3 -m venv /tmp/pw
+          /tmp/pw/bin/pip install -q playwright==1.65.2
+          /tmp/pw/bin/python -m playwright install --with-deps chromium >/dev/null
+          mkdir -p evidence
+          /tmp/pw/bin/python scripts/docs_screenshot.py http://localhost:8000/docs evidence/docs-200.png
+          docker stop from-hub
+
+      - name: Add the publish evidence to CHECKLIST.md
+        run: python3 scripts/finish_checklist.py
+
+      - name: Commit CHECKLIST.md and the screenshot
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHECKLIST.md evidence/docs-200.png
+          git commit -m "Add CHECKLIST.md evidence and /docs screenshot (Task 4.7)"
+          git push
+
+      - name: Keep the evidence as a downloadable artifact
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: task-4.7-evidence
+          path: |
+            CHECKLIST.md
+            publish.log
+            from-hub.log
+            evidence/
+          if-no-files-found: ignore
