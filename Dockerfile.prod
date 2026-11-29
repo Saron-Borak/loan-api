@@ -22,6 +22,9 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     PATH="/opt/venv/bin:$PATH" \
     MODEL_PATH=/app/model.joblib
 
+# Security fixes newer than the base image (Trivy: CVE-2026-124851 in libzstd1)
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
+
 # Non-root user: a compromised app cannot change system files or install software
 RUN useradd --create-home --uid 10001 appuser
 
@@ -30,7 +33,7 @@ WORKDIR /app
 # Only what the API needs at run time; train.py and the build tools stay in stage 1
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /build/model.joblib /app/model.joblib
-COPY main.py schemas.py ./
+COPY --chmod=644 main.py schemas.py ./
 
 USER appuser
 
